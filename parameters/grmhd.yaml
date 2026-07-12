@@ -338,12 +338,14 @@ grmhd:
       default: false
       description: > 
         Add a radial monopole B field? 
-    beta_c:
-      type: double 
-      default: 0.246
-      range: "(0,*)"
+    B0:
+      type: double
+      default: 0.889
+      range: "(*,*)"
       description: >
-        Plasma beta at rc for B field normalization
+        Amplitude of the radial split-monopole magnetic field:
+        sqrt(gamma) B^r = B0 / r^2 (divergence-free). The default B0 = 0.889
+        corresponds to plasma beta ~ 0.25 at the sonic radius for the default flow.
 
   vacuum:
     type: schema

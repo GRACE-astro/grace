@@ -117,6 +117,10 @@ namespace grace {
 //     symbols are dead-stripped by the linker.
 #cmakedefine GRACE_ENABLE_FOFC
 
+// FOFC edge-EMF recompute (legacy; breaks discrete symmetry).  When undefined
+// (default), FOFC is hydro-only: B evolves on the unmodified main-pass EMF.
+#cmakedefine GRACE_FOFC_CORRECT_EMF
+
 // 6.2 Metric evolution (GRACE_METRIC_EVOL = COWLING|Z4).
 //   COWLING — frozen background metric (no spacetime evolution).
 //   Z4      — Z4c evolution.
@@ -156,12 +160,6 @@ namespace grace {
 
 // 6.7 Hydrodynamics evolution freeze (debug / metric-only runs).
 #cmakedefine GRACE_FREEZE_HYDRO
-
-// 6.8 Hot-cell flux dump (diagnostic). When defined, after each full step
-// dump_hot_cells() writes conserved + face fluxes + fofc flags for any cell
-// with tau/D > 1 or eps > 0.5 to hot_flux_dump.<rank>.dat. Off by default;
-// adds a full-grid scan + per-step host copy when on.
-#cmakedefine GRACE_DUMP_HOT_CELLS
 
 //=====================================================================
 // 7. Optional physics modules

@@ -115,197 +115,6 @@ void evolve() {
     }
 }
 
-#ifdef GRACE_DUMP_HOT_CELLS
-// Diagnostic (opt-in: -DGRACE_DUMP_HOT_CELLS). Called once PER RK SUBSTAGE from
-// advance_substep, right after add_fluxes_and_source_terms, so the captured
-// fluxes AND geom source are this substage's. Scans all interior cells and
-// dumps, for any cell with tau/D > THR_TAUD OR eps > THR_EPS (eps is the aux
-// value, one c2p behind the conserved -- a backstop so we never miss a hot
-// cell), one row to hot_flux_dump.<rank>.dat:
-//   q i j k iter t | D Sx Sy Sz tau Yes Ents | eps tau/D |          [cols 0..14]
-//   F_{D,Sx,Sy,Sz,tau} on faces (-x,+x,-y,+y,-z,+z)  [5 vars x 6 faces = 30] |
-//   fofc face flags (-x,+x,-y,+y,-z,+z)  [6]                        [cols 15..50]
-//   dt dtfact |                                                     [cols 51,52]
-//   geom-source RATE sqrt(g)*{tau,Sx,Sy,Sz}_src                     [cols 53..56]
-//   prims: rho T P eps zx zy zz Bx By Bz W                          [cols 57..67]
-//   idx_x idx_y idx_z  r theta phi                                  [cols 68..73]
-//   alp sqrtg | betau[3] | gdd[6] | guu[6] | Kdd[6] |               [cols 74..96]
-//   dalpha_dx[3] | dbetau_dx[9] | dgdd_dx[18]                       [cols 97..126]
-// Fluxes are the actual post-FOFC values used in the update. Reconstructed face
-// states are not stored (would require re-running recon+Riemann inline).
-//
-// Cols 57..121 are EVERY input to grmhd_get_geom_sources plus the cell size
-// (idx) and location (r,theta,phi): the geom source (cols 53..56) is therefore
-// fully reproducible AND decomposable offline (curvature K_ij vs lapse-gradient
-// vs shift-gradient channels) from this single row. gdd/guu/Kdd/dgdd are the
-// post-unconforming PHYSICAL-metric quantities actually fed to the source (Z4c:
-// gtdd/W^2 etc.), matching production exactly. W is the Lorentz factor.
-//
-// Per-substage exact accounting: production updates a conserved var v as
-//   v += dt*dtfact*( sum_d (F_d(i)-F_d(i+1))*idx_d  +  sqrt(g)*src_v )
-// The flux columns give the divergence term and cols 53..56 give sqrt(g)*src
-// (same per-unit-time units), with dt,dtfact in cols 51,52 -- so the realized
-// per-substage increment of each var can be reconstructed exactly. There are
-// now multiple rows per iteration (one per substage the cell is hot); the iter
-// column repeats and dtfact distinguishes the substages.
-//
-// The source RATE mirrors grmhd::compute_source_terms: metric / derivatives /
-// curvature are read from OLD_STATE and prims from aux -- exactly the inputs the
-// production source kernel (built on old_state) uses this substage. The trigger
-// and conserved/flux columns are read from NEW_STATE (the post-update values).
-void dump_hot_cells(var_array_t& state, var_array_t& old_state,
-                    double const dt, double const dtfact) {
-    using namespace grace ; using namespace Kokkos ;
-    DECLARE_GRID_EXTENTS ;
-    auto& aux    = variable_list::get().getaux() ;
-    auto& fluxes = variable_list::get().getfluxesarray() ;
-    auto& idx    = variable_list::get().getinvspacings() ;
-#ifdef GRACE_ENABLE_FOFC
-    auto& fofc   = variable_list::get().getfofcfacetags() ;
-#endif
-    int    const iter = static_cast<int>(get_iteration()) ;
-    double const tnow = get_simulation_time() ;
-
-    constexpr double THR_TAUD = 1.0 ;   // tau/D trigger
-    constexpr double THR_EPS  = 1.0 ;   // eps trigger (lags conserved by one c2p)
-    constexpr int    MAXHITS  = 50000 ; // generously sized; bad-cell count is << this
-    constexpr int    NCOL     = 127 ;
-
-    auto dcoords = grace::coordinate_system::get().get_device_coord_system() ;
-
-    View<double**> rec("hot_dump", MAXHITS, NCOL) ;
-    View<int[1]>   cnt("hot_dump_cnt") ; // Kokkos zero-initializes
-
-    auto policy = MDRangePolicy<Rank<GRACE_NSPACEDIM+1>>(
-        {VEC(ngz,ngz,ngz),0}, {VEC(nx+ngz,ny+ngz,nz+ngz),nq}) ;
-    parallel_for(GRACE_EXECUTION_TAG("EVOL","dump_hot_cells"), policy,
-        KOKKOS_LAMBDA(VEC(int const& i,int const& j,int const& k), int const& q) {
-        double const D    = state(VEC(i,j,k), DENS_, q) ;
-        double const tau  = state(VEC(i,j,k), TAU_,  q) ;
-        double const eps  = aux(VEC(i,j,k), EPS_, q) ;
-        double const tauD = (D != 0.0) ? tau/D : 0.0 ;
-        if (tauD > THR_TAUD || eps > THR_EPS) {
-            int const s = atomic_fetch_add(&cnt(0), 1) ;
-            if (s < MAXHITS) {
-                rec(s,0)=q; rec(s,1)=i; rec(s,2)=j; rec(s,3)=k;
-                rec(s,4)=static_cast<double>(iter); rec(s,5)=tnow ;
-                for (int v=0; v<7; ++v) rec(s,6+v) = state(VEC(i,j,k), v, q) ;
-                rec(s,13)=eps; rec(s,14)=tauD ;
-                int c=15 ;
-                for (int v=0; v<5; ++v) {  // DENS_,SX_,SY_,SZ_,TAU_ == 0,1,2,3,4
-                    rec(s,c++) = fluxes(VEC(i,  j,  k  ), v,0,q) ; // -x
-                    rec(s,c++) = fluxes(VEC(i+1,j,  k  ), v,0,q) ; // +x
-                    rec(s,c++) = fluxes(VEC(i,  j,  k  ), v,1,q) ; // -y
-                    rec(s,c++) = fluxes(VEC(i,  j+1,k  ), v,1,q) ; // +y
-                    rec(s,c++) = fluxes(VEC(i,  j,  k  ), v,2,q) ; // -z
-                    rec(s,c++) = fluxes(VEC(i,  j,  k+1), v,2,q) ; // +z
-                }
-#ifdef GRACE_ENABLE_FOFC
-                rec(s,45)=fofc(VEC(i,  j,  k  ),0,q) ;
-                rec(s,46)=fofc(VEC(i+1,j,  k  ),0,q) ;
-                rec(s,47)=fofc(VEC(i,  j,  k  ),1,q) ;
-                rec(s,48)=fofc(VEC(i,  j+1,k  ),1,q) ;
-                rec(s,49)=fofc(VEC(i,  j,  k  ),2,q) ;
-                rec(s,50)=fofc(VEC(i,  j,  k+1),2,q) ;
-#else
-                for (int c2=45; c2<=50; ++c2) rec(s,c2) = -1.0 ;
-#endif
-                rec(s,51) = dt ; rec(s,52) = dtfact ;
-
-                // Geometric source RATE -- mirror of grmhd::compute_source_terms.
-                // Metric/derivs/curvature from OLD_STATE, prims from aux, exactly
-                // as the production kernel (built on old_state) sees this substage.
-                metric_array_t metric ;
-                FILL_METRIC_ARRAY(metric, old_state, q, VEC(i,j,k)) ;
-                grmhd_prims_array_t prims ;
-                FILL_PRIMS_ARRAY_ZVEC(prims, aux, q, VEC(i,j,k)) ;
-                double const rho_ = prims[RHOL] ;
-                double const p_   = prims[PRESSL] ;
-                double const eps_ = prims[EPSL] ;
-                double const * const z_     = &prims[ZXL] ;
-                double const * const B_     = &prims[BXL] ;
-                double const * const betau_ = metric._beta.data() ;
-                double const * const gdd_   = metric._g.data() ;
-                double const * const guu_   = metric._ginv.data() ;
-                double const sqrtg_ = metric.sqrtg() ;
-                double const alp_   = metric.alp() ;
-                double W_ ; grmhd_get_W(gdd_, z_, &W_) ;
-
-                double dalpha_dx[3], dgdd_dx[18], dbetau_dx[9] ;
-                fill_deriv_scalar<MATTER_METRIC_DER_ORDER>(old_state, i,j,k, ALP_,   q, dalpha_dx, idx(0,q)) ;
-                fill_deriv_vector<MATTER_METRIC_DER_ORDER>(old_state, i,j,k, BETAX_, q, dbetau_dx, idx(0,q)) ;
-                double Kdd_[6] ;
-#if GRACE_METRIC_EVOL == GRACE_METRIC_EVOL_COWLING
-                fill_deriv_tensor<MATTER_METRIC_DER_ORDER>(old_state, i,j,k, GXX_, q, dgdd_dx, idx(0,q)) ;
-                Kdd_[0]=old_state(VEC(i,j,k),KXX_,q); Kdd_[1]=old_state(VEC(i,j,k),KXY_,q); Kdd_[2]=old_state(VEC(i,j,k),KXZ_,q);
-                Kdd_[3]=old_state(VEC(i,j,k),KYY_,q); Kdd_[4]=old_state(VEC(i,j,k),KYZ_,q); Kdd_[5]=old_state(VEC(i,j,k),KZZ_,q);
-#else
-                double const Wt_     = old_state(VEC(i,j,k),CHI_,q) ;
-                double const ooW_    = 1./Wt_ ;
-                double const ooWsqr_ = SQR(ooW_) ;
-                double dchi_dx[3] ;
-                fill_deriv_scalar<MATTER_METRIC_DER_ORDER>(old_state, i,j,k, CHI_,  q, dchi_dx, idx(0,q)) ;
-                fill_deriv_tensor<MATTER_METRIC_DER_ORDER>(old_state, i,j,k, GTXX_, q, dgdd_dx, idx(0,q)) ;
-                for (int idir=0; idir<3; ++idir)
-                    for (int a=0; a<6; ++a)
-                        dgdd_dx[a+6*idir] = ooWsqr_*dgdd_dx[a+6*idir] - 2.*ooW_*dchi_dx[idir]*gdd_[a] ;
-                double const Atdd_[6] = {
-                      old_state(VEC(i,j,k),ATXX_,q), old_state(VEC(i,j,k),ATXY_,q), old_state(VEC(i,j,k),ATXZ_,q),
-                      old_state(VEC(i,j,k),ATYY_,q), old_state(VEC(i,j,k),ATYZ_,q), old_state(VEC(i,j,k),ATZZ_,q) } ;
-                double const Ktr_ = old_state(VEC(i,j,k),KHAT_,q) + 2.*old_state(VEC(i,j,k),THETA_,q) ;
-                for (int a=0; a<6; ++a) Kdd_[a] = ooWsqr_*Atdd_[a] + Ktr_*gdd_[a]/3. ;
-#endif
-                double tau_src, stilde_src[3] ;
-                grmhd_get_geom_sources(alp_, betau_, gdd_, guu_, Kdd_,
-                    dalpha_dx, dgdd_dx, dbetau_dx, rho_, p_, eps_, B_, z_, W_,
-                    &tau_src, &stilde_src) ;
-                rec(s,53) = sqrtg_ * tau_src ;
-                rec(s,54) = sqrtg_ * stilde_src[0] ;
-                rec(s,55) = sqrtg_ * stilde_src[1] ;
-                rec(s,56) = sqrtg_ * stilde_src[2] ;
-
-                // Primitives (cols 57..67): rho T P eps zx zy zz Bx By Bz W
-                rec(s,57)=rho_; rec(s,58)=prims[TEMPL]; rec(s,59)=p_; rec(s,60)=eps_ ;
-                rec(s,61)=z_[0]; rec(s,62)=z_[1]; rec(s,63)=z_[2] ;
-                rec(s,64)=B_[0]; rec(s,65)=B_[1]; rec(s,66)=B_[2]; rec(s,67)=W_ ;
-
-                // Cell size + location (cols 68..73): idx_{x,y,z}, r, theta, phi.
-                // idx turns the flux columns into a divergence and encodes the
-                // block's refinement level; (r,theta,phi) places the cell vs BH.
-                double rtp_[3] ;
-                dcoords.get_physical_coordinates_sph(i,j,k,q,rtp_) ;
-                rec(s,68)=idx(0,q); rec(s,69)=idx(1,q); rec(s,70)=idx(2,q) ;
-                rec(s,71)=rtp_[0];  rec(s,72)=rtp_[1];  rec(s,73)=rtp_[2] ;
-
-                // All remaining grmhd_get_geom_sources inputs (cols 74..126), so
-                // the source is fully reproducible / decomposable offline.
-                rec(s,74)=alp_; rec(s,75)=sqrtg_ ;
-                for (int a=0;a<3;++a) rec(s,76+a)=betau_[a] ;
-                for (int a=0;a<6;++a) rec(s,79+a)=gdd_[a] ;
-                for (int a=0;a<6;++a) rec(s,85+a)=guu_[a] ;
-                for (int a=0;a<6;++a) rec(s,91+a)=Kdd_[a] ;
-                for (int a=0;a<3;++a) rec(s,97+a)=dalpha_dx[a] ;
-                for (int a=0;a<9;++a) rec(s,100+a)=dbetau_dx[a] ;
-                for (int a=0;a<18;++a) rec(s,109+a)=dgdd_dx[a] ;
-            }
-        }
-    }) ;
-
-    auto h_cnt = create_mirror_view_and_copy(HostSpace(), cnt) ;
-    int const n = h_cnt(0) < MAXHITS ? h_cnt(0) : MAXHITS ;
-    if (n > 0) {
-        auto h_rec = create_mirror_view_and_copy(HostSpace(), rec) ;
-        std::string const fname =
-            "hot_flux_dump." + std::to_string(parallel::mpi_comm_rank()) + ".dat" ;
-        std::ofstream f(fname, std::ios::app) ;
-        f.setf(std::ios::scientific) ; f.precision(12) ;
-        for (int s=0; s<n; ++s) {
-            for (int c=0; c<NCOL; ++c) f << h_rec(s,c) << (c<NCOL-1 ? ' ' : '\n') ;
-        }
-    }
-}
-#endif // GRACE_DUMP_HOT_CELLS
-
 template< typename eos_t >
 void evolve_impl() {
     using namespace grace ;
@@ -812,8 +621,6 @@ void flag_fofc_cells(
             atmo, excision, c2p_pars, rtp,
             c2p_errors, true /* dry run */) ;
         /************************************************************************************/
-
-        /************************************************************************************/
         if (floored || dmp_violated) {
             // Diagnostic: stamp the FOFC trigger into the sticky-OR c2p_err
             // field for this cell.  One thread per (i,j,k,q) here, so a plain
@@ -834,7 +641,9 @@ void flag_fofc_cells(
             Kokkos::atomic_or(&fofc_faces(VEC(i,  j,  k  ), 2, q), int8_t{1});  // -z
             Kokkos::atomic_or(&fofc_faces(VEC(i,  j,  k+1), 2, q), int8_t{1});  // +z
 
-            // 12 edges touching cell (i,j,k):
+#ifdef GRACE_FOFC_CORRECT_EMF
+            // 12 edges touching cell (i,j,k):  only flagged when the CT edge-EMF
+            // recompute is compiled in (legacy; breaks discrete symmetry).
             // E^x parallel to x-axis at the 4 (j,k) corners of the cell
             Kokkos::atomic_or(&fofc_edges(VEC(i,j,  k  ), 0, q), int8_t{1});
             Kokkos::atomic_or(&fofc_edges(VEC(i,j+1,k  ), 0, q), int8_t{1});
@@ -850,6 +659,7 @@ void flag_fofc_cells(
             Kokkos::atomic_or(&fofc_edges(VEC(i+1,j,  k), 2, q), int8_t{1});
             Kokkos::atomic_or(&fofc_edges(VEC(i,  j+1,k), 2, q), int8_t{1});
             Kokkos::atomic_or(&fofc_edges(VEC(i+1,j+1,k), 2, q), int8_t{1});
+#endif
         }
         /************************************************************************************/
     }) ;
@@ -858,9 +668,11 @@ void flag_fofc_cells(
     auto& fofc_fx  = grace::variable_list::get().getfofcfx() ;
     auto& fofc_fy  = grace::variable_list::get().getfofcfy() ;
     auto& fofc_fz  = grace::variable_list::get().getfofcfz() ;
+#ifdef GRACE_FOFC_CORRECT_EMF
     auto& fofc_eyz = grace::variable_list::get().getfofceyz() ;
     auto& fofc_exz = grace::variable_list::get().getfofcexz() ;
     auto& fofc_exy = grace::variable_list::get().getfofcexy() ;
+#endif
     // fofc_face_cnt / fofc_edge_cnt are already bound at the top of the function.
 
     auto fofc_compact_policy = MDRangePolicy<Rank<GRACE_NSPACEDIM+1>>(
@@ -896,13 +708,15 @@ void flag_fofc_cells(
             tag.q = q ; tag.i = i ; tag.j = j ; tag.k = k ; 
             fofc_fz(slot) = tag ;
         }
+#ifdef GRACE_FOFC_CORRECT_EMF
+        // Edge compaction only when the CT edge-EMF recompute is compiled in.
         // YZ EDGE (E^x, parallel to x-axis, staggered in y and z)
         // needed range: i \in [ngz, nx+ngz-1] for CT update
         //               j \in [ngz, ny+ngz],   k \in [ngz, nz+ngz] for CT update
         if ( (i>=ngz) && (j>=ngz) && (k>=ngz) && (i<nx+ngz) && (fofc_edges(i,j,k,0,q)) ) {
             int slot = Kokkos::atomic_fetch_add(&fofc_edge_cnt(0), 1);
-            fofc_index_tag_t tag ; 
-            tag.q = q ; tag.i = i ; tag.j = j ; tag.k = k ; 
+            fofc_index_tag_t tag ;
+            tag.q = q ; tag.i = i ; tag.j = j ; tag.k = k ;
             fofc_eyz(slot) = tag ;
         }
         // XZ EDGE (E^y, parallel to y-axis, staggered in x and z)
@@ -910,8 +724,8 @@ void flag_fofc_cells(
         //               i \in [ngz, nx+ngz],   k \in [ngz, nz+ngz] for CT update
         if ( (j>=ngz) && (i>=ngz) && (k>=ngz) && (j<ny+ngz) && (fofc_edges(i,j,k,1,q)) ) {
             int slot = Kokkos::atomic_fetch_add(&fofc_edge_cnt(1), 1);
-            fofc_index_tag_t tag ; 
-            tag.q = q ; tag.i = i ; tag.j = j ; tag.k = k ; 
+            fofc_index_tag_t tag ;
+            tag.q = q ; tag.i = i ; tag.j = j ; tag.k = k ;
             fofc_exz(slot) = tag ;
         }
         // XY EDGE (E^z, parallel to z-axis, staggered in x and y)
@@ -919,10 +733,11 @@ void flag_fofc_cells(
         //               i \in [ngz, nx+ngz],   j \in [ngz, ny+ngz] for CT update
         if ( (k>=ngz) && (i>=ngz) && (j>=ngz) && (k<nz+ngz) && (fofc_edges(i,j,k,2,q)) ) {
             int slot = Kokkos::atomic_fetch_add(&fofc_edge_cnt(2), 1);
-            fofc_index_tag_t tag ; 
-            tag.q = q ; tag.i = i ; tag.j = j ; tag.k = k ; 
+            fofc_index_tag_t tag ;
+            tag.q = q ; tag.i = i ; tag.j = j ; tag.k = k ;
             fofc_exy(slot) = tag ;
         }
+#endif
     });
 }
 
@@ -958,19 +773,25 @@ void apply_fofc_correction(
     auto& fofc_fx = grace::variable_list::get().getfofcfx() ;
     auto& fofc_fy = grace::variable_list::get().getfofcfy() ;
     auto& fofc_fz = grace::variable_list::get().getfofcfz() ;
+#ifdef GRACE_FOFC_CORRECT_EMF
     auto& fofc_eyz = grace::variable_list::get().getfofceyz() ;
     auto& fofc_exz = grace::variable_list::get().getfofcexz() ;
     auto& fofc_exy = grace::variable_list::get().getfofcexy() ;
+#endif
 
     auto& fofc_face_cnt = grace::variable_list::get().getfofcfcnt() ;
+#ifdef GRACE_FOFC_CORRECT_EMF
     auto& fofc_edge_cnt = grace::variable_list::get().getfofcecnt() ;
+#endif
     // Stage through a HostSpace mirror of the same View<int[1]> shape rather
     // than deep_copy-ing into a bare int (which isn't portable across Kokkos
     // backends for rank-0/rank-1 sources).
     Kokkos::View<int[3], Kokkos::HostSpace> host_face_cnt("fofc_face_count_host") ;
     Kokkos::deep_copy(host_face_cnt, fofc_face_cnt) ;
+#ifdef GRACE_FOFC_CORRECT_EMF
     Kokkos::View<int[3], Kokkos::HostSpace> host_edge_cnt("fofc_edge_count_host") ;
     Kokkos::deep_copy(host_edge_cnt, fofc_edge_cnt) ;
+#endif
     //**************************************************************************************************/
     using recon_t   = donor_cell_reconstructor_t ;
     using riemann_t = llf_riemann_tag_t ;
@@ -998,9 +819,12 @@ void apply_fofc_correction(
         auto qijk = fofc_fz(idx) ; 
         grmhd_eq_system.template compute_z_flux<recon_t,riemann_t>(qijk.q,qijk.i,qijk.j,qijk.k, fluxes, Eface, dx, dt, dtfact) ;
     }) ;
+#ifdef GRACE_FOFC_CORRECT_EMF
     // Recompute the GS edge EMF on every flagged edge using the (partly
     // updated) Eface / Ecenter / fluxes.  Same arithmetic as compute_emfs
     // — see gs_edge_emf_{x,y,z} in grmhd_helpers.hh for the discretization.
+    // LEGACY: this partial (flagged-only) recompute breaks bit-exact discrete
+    // symmetry; compiled out by default (hydro-only FOFC keeps the main-pass EMF).
     parallel_for( GRACE_EXECUTION_TAG("EVOL", "correct_yz_edge_fofc")
                 , host_edge_cnt(0)
                 , KOKKOS_LAMBDA (int idx_) {
@@ -1027,6 +851,7 @@ void apply_fofc_correction(
             gs_edge_emf_z(Eface, Ecenter, fluxes,
                           VEC(qijk.i, qijk.j, qijk.k), qijk.q) ;
     }) ;
+#endif // GRACE_FOFC_CORRECT_EMF
     #endif
 }
 #endif // GRACE_ENABLE_FOFC
@@ -1927,13 +1752,6 @@ void advance_substep( double const t, double const dt, double const dtfact
     //**************************************************************************************************/
     add_fluxes_and_source_terms<eos_t>(t,dt,dtfact,new_state,old_state,new_stag_state,old_stag_state) ;
     //**************************************************************************************************/
-#ifdef GRACE_DUMP_HOT_CELLS
-    // Per-substage hot-cell diagnostic: fluxes (in the singleton) and the geom
-    // source are this substage's, and new_state now holds the post-flux+source
-    // conserved values. Must run here (not after the full step) so flux and
-    // source are mutually consistent for exact per-substage accounting.
-    dump_hot_cells(new_state, old_state, dt, dtfact) ;
-#endif
     reflux_correct_emfs(emf_context) ;
     //**************************************************************************************************/
     update_CT(t,dt,dtfact,new_state,old_state,new_stag_state,old_stag_state) ;

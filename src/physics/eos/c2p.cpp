@@ -137,7 +137,7 @@ limit_conservatives(
     // This is Etienne+2008 (A46) (https://arxiv.org/pdf/1112.0568)
     if ( cons[TAUL]/cons[DENSL] - 0.5 * B2L/cons[DENSL] < Kokkos::fmin(0.0, epsmin)) 
     {
-        cons[TAUL] = epsmin * cons[DENSL] + 0.5 * B2L ; 
+        cons[TAUL] = Kokkos::fmin(0.0, epsmin) * cons[DENSL] + 0.5 * B2L ;
         err.set(c2p_err_enum_t::C2P_RESET_TAU) ; 
         any_applied = true ; 
     }
