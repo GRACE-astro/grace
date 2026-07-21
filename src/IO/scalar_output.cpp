@@ -265,14 +265,14 @@ void write_scalar_output() {
         std::string const pfname = grace_runtime.scalar_io_basename() + vname + "_min.dat" ;
         std::filesystem::path fname = bdir /  pfname ; 
         std::ofstream outfile(fname.string(),std::ios::app) ; 
-        outfile << std::scientific << std::setprecision(15) ; 
+        outfile << std::scientific << std::setprecision(16) ;
         outfile << std::left << iter << '\t'
                 << std::left << time << '\t' 
                 << std::left << detail::_minmax_reduction_vars_results[vname].min_val << '\n' ; 
         std::string const pfname_max = grace_runtime.scalar_io_basename() + vname + "_max.dat" ;
         std::filesystem::path fname_max = bdir /  pfname_max ; 
         std::ofstream outfile_max(fname_max.string(),std::ios::app) ; 
-        outfile_max << std::scientific << std::setprecision(15) ; 
+        outfile_max << std::scientific << std::setprecision(16) ;
         outfile_max << std::left << iter << '\t'
                     << std::left << time << '\t' 
                     << std::left << detail::_minmax_reduction_vars_results[vname].max_val << '\n' ;
@@ -281,14 +281,14 @@ void write_scalar_output() {
         std::string const pfname = grace_runtime.scalar_io_basename() + vname + "_min.dat" ;
         std::filesystem::path fname = bdir /  pfname ; 
         std::ofstream outfile(fname.string(),std::ios::app) ; 
-        outfile << std::scientific << std::setprecision(15) ; 
+        outfile << std::scientific << std::setprecision(16) ;
         outfile << std::left << iter << '\t'
                 << std::left << time << '\t' 
                 << std::left << detail::_minmax_reduction_aux_results[vname].min_val << '\n' ; 
         std::string const pfname_max = grace_runtime.scalar_io_basename() + vname + "_max.dat" ;
         std::filesystem::path fname_max = bdir /  pfname_max ; 
         std::ofstream outfile_max(fname_max.string(),std::ios::app) ; 
-        outfile_max << std::scientific << std::setprecision(15) ; 
+        outfile_max << std::scientific << std::setprecision(16) ;
         outfile_max << std::left << iter << '\t'
                     << std::left << time << '\t' 
                     << std::left << detail::_minmax_reduction_aux_results[vname].max_val << '\n' ; 
@@ -300,7 +300,7 @@ void write_scalar_output() {
         std::string const pfname = grace_runtime.scalar_io_basename() + vname + "_norm2.dat" ;
         std::filesystem::path fname = bdir /  pfname ; 
         std::ofstream outfile(fname.string(),std::ios::app) ; 
-        outfile << std::scientific << std::setprecision(15) ; 
+        outfile << std::scientific << std::setprecision(16) ;
         outfile << std::left << iter << '\t'
                 << std::left << time << '\t'
                 << std::left << detail::_norm2_reduction_vars_results[vname] << '\n' ; 
@@ -309,7 +309,7 @@ void write_scalar_output() {
         std::string const pfname = grace_runtime.scalar_io_basename() + vname + "_norm2.dat" ;
         std::filesystem::path fname = bdir /  pfname ; 
         std::ofstream outfile(fname.string(),std::ios::app) ;
-        outfile << std::scientific << std::setprecision(15) ;  
+        outfile << std::scientific << std::setprecision(16) ;
         outfile << std::left << iter << '\t'
                 << std::left << time << '\t' 
                 << std::left << detail::_norm2_reduction_aux_results[vname] << '\n' ; 
@@ -321,7 +321,7 @@ void write_scalar_output() {
         std::string const pfname = grace_runtime.scalar_io_basename() + vname + "_integral.dat" ;
         std::filesystem::path fname = bdir /  pfname ; 
         std::ofstream outfile(fname.string(),std::ios::app) ; 
-        outfile << std::scientific << std::setprecision(15) ; 
+        outfile << std::scientific << std::setprecision(16) ;
         outfile << std::left << iter << '\t'
                 << std::left << time << '\t' 
                 << std::left << detail::_integral_reduction_vars_results[vname] << '\n' ; 
@@ -330,7 +330,7 @@ void write_scalar_output() {
         std::string const pfname = grace_runtime.scalar_io_basename() + vname + "_integral.dat" ;
         std::filesystem::path fname = bdir /  pfname ; 
         std::ofstream outfile(fname.string(),std::ios::app) ; 
-        outfile << std::scientific << std::setprecision(15) ; 
+        outfile << std::scientific << std::setprecision(16) ;
         outfile << std::left << iter << '\t'
                 << std::left << time << '\t'
                 << std::left << detail::_integral_reduction_aux_results[vname] << '\n' ; 
@@ -555,7 +555,7 @@ void info_output() {
             std::string pfname = grace_runtime.scalar_io_basename() + fname_suffix ;
             std::filesystem::path fname = bdir / pfname ;
             std::ofstream outfile(fname.string(), std::ios::app) ;
-            outfile << std::scientific << std::setprecision(15) ;
+            outfile << std::scientific << std::setprecision(16) ;
             outfile << std::left << iter << '\t'
                     << std::left << time << '\t'
                     << std::left << value << '\n' ;
